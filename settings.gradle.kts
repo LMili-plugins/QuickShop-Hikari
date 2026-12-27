@@ -12,6 +12,7 @@ dependencyResolutionManagement {
    repositories {
         // Maven Central remains the general fallback.
         mavenCentral()
+        maven("https://maven.enginehub.org/repo/")
 
         exclusiveContent {
             forRepository {
