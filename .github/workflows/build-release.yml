@@ -1,0 +1,38 @@
+name: Build and Release (LMili)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (empty = build-<run number>)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Build plugin jar
+        run: bash gradlew --no-daemon :quickshop-bukkit:shadowJar -x test --console=plain
+
+      - name: Release jar
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || format('build-{0}', github.run_number) }}
+          name: ${{ inputs.tag || format('build-{0}', github.run_number) }}
+          files: quickshop-bukkit/build/libs/QuickShop-Hikari-*.jar
+          fail_on_unmatched_files: true
