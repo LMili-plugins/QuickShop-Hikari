@@ -1,0 +1,603 @@
+package com.ghostchu.quickshop.shop;
+
+import com.ghostchu.quickshop.QuickShop;
+import com.ghostchu.quickshop.api.event.Phase;
+import com.ghostchu.quickshop.api.event.management.ShopCreateEvent;
+import com.ghostchu.quickshop.api.obj.QUser;
+import com.ghostchu.quickshop.api.shop.Shop;
+import com.ghostchu.quickshop.api.shop.ShopChunk;
+import com.ghostchu.quickshop.api.shop.ShopManager;
+import com.ghostchu.quickshop.api.shop.cache.ShopCache;
+import com.ghostchu.quickshop.api.shop.cache.ShopCacheNamespacedKey;
+import com.ghostchu.quickshop.api.shop.cache.ShopInventoryCountCache;
+import com.ghostchu.quickshop.api.shop.trading.TradeService;
+import com.ghostchu.quickshop.common.util.QuickExecutor;
+import com.ghostchu.quickshop.shop.cache.BoxedShop;
+import com.ghostchu.quickshop.shop.cache.SimpleShopCache;
+import com.ghostchu.quickshop.util.Util;
+import com.ghostchu.quickshop.util.economyformatter.EconomyFormatter;
+import com.ghostchu.quickshop.util.logger.Log;
+import com.google.common.cache.Cache;
+import com.google.common.collect.MapMaker;
+import com.google.common.collect.Maps;
+import com.google.common.collect.Sets;
+import java.text.DecimalFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
+import org.apache.commons.lang3.tuple.ImmutablePair;
+import org.apache.commons.lang3.tuple.Pair;
+import org.bukkit.Chunk;
+import org.bukkit.Location;
+import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockState;
+import org.bukkit.inventory.InventoryHolder;
+import org.jetbrains.annotations.ApiStatus;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+// This class is extract from SimpleShopManager because it is too big...
+@ApiStatus.Experimental
+public abstract class AbstractShopManager implements ShopManager {
+
+  protected static final DecimalFormat STANDARD_FORMATTER = new DecimalFormat("#.#########");
+  protected final QuickShop plugin;
+  protected final TradeService tradeService;
+  protected final EconomyFormatter formatter;
+  protected final Map<String, Map<ShopChunk, Map<Location, Shop>>> shops = Maps.newConcurrentMap();
+  protected final Map<UUID, Shop> allShops = Maps.newConcurrentMap();
+  protected final Set<Shop> loadedShops =
+      Sets.newConcurrentHashSet(); // Handle it by collection to reduce
+  protected ShopCache shopCache;
+
+  public AbstractShopManager(@NotNull final QuickShop plugin) {
+
+    Util.ensureThread(false);
+    this.plugin = plugin;
+    this.formatter = new EconomyFormatter(plugin);
+    this.tradeService = new SimpleTradeService(plugin);
+  }
+
+  public void init() {
+
+    final Map<
+            @NotNull ShopCacheNamespacedKey,
+            @NotNull Pair<@NotNull Function<Location, Shop>, @Nullable Cache<Location, BoxedShop>>>
+        map = new HashMap<>();
+    // SINGLE
+    map.put(ShopCacheNamespacedKey.SINGLE, new ImmutablePair<>(this::getShop, null));
+    map.put(
+        ShopCacheNamespacedKey.INCLUDE_ATTACHED,
+        new ImmutablePair<>(this::getShopIncludeAttached, null));
+    shopCache = new SimpleShopCache(plugin, map);
+  }
+
+  /**
+   * Adds a shop to the world. Does NOT require the chunk or world to be loaded Call shop.onLoad by
+   * yourself
+   *
+   * @param shop The shop to add
+   */
+  protected void addShopToLookupTable(@NotNull final Shop shop) {
+
+    final String world = shop.bukkitLocation().getWorld().getName();
+    final Map<ShopChunk, Map<Location, Shop>> inWorld =
+        shops.computeIfAbsent(world, k -> new MapMaker().initialCapacity(3).makeMap());
+    // There's no world storage yet. We need to create that map.
+    // Put it in the data universe
+    // Calculate the chunks coordinates. These are 1,2,3 for each chunk, NOT
+    // location rounded to the nearest 16.
+    final int x = shop.bukkitLocation().getBlockX() >> 4;
+    final int z = shop.bukkitLocation().getBlockZ() >> 4;
+    // Get the chunk set from the world info
+    final ShopChunk shopChunk = new SimpleShopChunk(world, x, z);
+    final Map<Location, Shop> inChunk =
+        inWorld.computeIfAbsent(shopChunk, k -> new MapMaker().initialCapacity(1).makeMap());
+    // That chunk data hasn't been created yet - Create it!
+    // Put it in the world
+    // Put the shop in its location in the chunk list.
+    inChunk.put(shop.bukkitLocation(), shop);
+    shopCache.invalidate(null, shop.bukkitLocation());
+    allShops.put(shop.getRuntimeRandomUniqueId(), shop);
+  }
+
+  /**
+   * Format the price use formatter
+   *
+   * @param d price
+   * @return formatted price
+   */
+  @Override
+  @NotNull
+  public String format(
+      final double d, @NotNull final World world, @Nullable final String currency) {
+
+    return formatter.format(d, world, currency);
+  }
+
+  /**
+   * Format the price use formatter
+   *
+   * @param d price
+   * @return formatted price
+   */
+  @Override
+  @NotNull
+  public String format(final double d, @NotNull final Shop shop) {
+
+    return formatter.format(d, shop);
+  }
+
+  @NotNull
+  @Override
+  public CompletableFuture<@NotNull List<Shop>> queryTaggedShops(
+      @NotNull final UUID tagger, @NotNull final String tag) {
+
+    Util.ensureThread(true);
+    return CompletableFuture.supplyAsync(
+        () ->
+            plugin.getDatabaseHelper().listShopsTaggedBy(tagger, tag).stream()
+                .map(this::getShop)
+                .toList(),
+        QuickExecutor.getCommonExecutor());
+  }
+
+  @Override
+  public void loadShop(@NotNull final Shop shop) {
+    //noinspection deprecation
+    shop.handleLoading();
+    this.loadedShops.add(shop);
+  }
+
+  @Override
+  public void unloadShop(@NotNull final Shop shop) {
+
+    unloadShop(shop, false);
+  }
+
+  @Override
+  public void unloadShop(@NotNull final Shop shop, final boolean dontTouchWorld) {
+    //noinspection deprecation
+    shop.handleUnloading(dontTouchWorld);
+    this.loadedShops.remove(shop);
+  }
+
+  /**
+   * Removes a shop from the world. Does NOT remove it from the database. * REQUIRES * the world to
+   * be loaded Call shop.onUnload by your self.
+   *
+   * @param shop The shop to remove
+   */
+  private void removeShopFromLookupTable(@NotNull final Shop shop) {
+
+    final Location loc = shop.bukkitLocation();
+    final String world = Objects.requireNonNull(loc.getWorld()).getName();
+    final Map<ShopChunk, Map<Location, Shop>> inWorld = this.getShops().get(world);
+    if (inWorld == null) {
+      return;
+    }
+    final int x = loc.getBlockX() >> 4;
+    final int z = loc.getBlockZ() >> 4;
+    final ShopChunk shopChunk = new SimpleShopChunk(world, x, z);
+    final Map<Location, Shop> inChunk = inWorld.get(shopChunk);
+    if (inChunk == null) {
+      return;
+    }
+    inChunk.remove(loc);
+    shopCache.invalidate(null, shop.bukkitLocation());
+    allShops.remove(shop.getRuntimeRandomUniqueId());
+  }
+
+  protected void processCreationFail(
+      @NotNull final Shop shop, @NotNull final QUser owner, @NotNull final Throwable e2) {
+
+    plugin
+        .logger()
+        .error(
+            "Shop create failed, auto fix failed, the changes may won't commit to database.", e2);
+    plugin.text().of(owner, "shop-creation-failed").send();
+    Util.regionThread(
+        shop.bukkitLocation(),
+        () -> {
+          deleteShop(shop);
+          unloadShop(shop);
+          unregisterShop(shop, true);
+          removeShopFromLookupTable(shop);
+        });
+  }
+
+  @Override
+  public CompletableFuture<@Nullable Integer> clearShopTags(
+      @NotNull final UUID tagger, @NotNull final Shop shop) {
+
+    return plugin.getDatabaseHelper().removeAllShopTagsBy(tagger, shop.getShopId());
+  }
+
+  @Override
+  public CompletableFuture<@Nullable Integer> clearTagFromShops(
+      @NotNull final UUID tagger, @NotNull String tag) {
+
+    tag = tag.trim().toLowerCase(Locale.ROOT);
+    tag = tag.replace(" ", "_");
+    return plugin.getDatabaseHelper().removeTagFromShops(tagger, tag);
+  }
+
+  @Override
+  public CompletableFuture<@Nullable Integer> removeTag(
+      @NotNull final UUID tagger, @NotNull final Shop shop, @NotNull String tag) {
+
+    tag = tag.trim().toLowerCase(Locale.ROOT);
+    tag = tag.replace(" ", "_");
+    return plugin.getDatabaseHelper().removeShopTag(tagger, shop.getShopId(), tag);
+  }
+
+  @Override
+  public CompletableFuture<@Nullable Integer> tagShop(
+      @NotNull final UUID tagger, @NotNull final Shop shop, @NotNull String tag) {
+
+    tag = tag.trim().toLowerCase(Locale.ROOT);
+    tag = tag.replace(" ", "_");
+    return plugin.getDatabaseHelper().tagShop(tagger, shop.getShopId(), tag);
+  }
+
+  @Override
+  @NotNull
+  public List<String> listTags(@NotNull final UUID tagger) {
+
+    Util.ensureThread(true);
+    return plugin.getDatabaseHelper().listTags(tagger);
+  }
+
+  @Override
+  public CompletableFuture<?> unregisterShop(@NotNull final Shop shop, final boolean persist) {
+
+    removeShopFromLookupTable(shop);
+    if (!persist) return CompletableFuture.completedFuture(null);
+    final Location loc = shop.bukkitLocation();
+    return plugin
+        .getDatabaseHelper()
+        .removeShopMap(loc.getWorld().getName(), loc.getBlockX(), loc.getBlockY(), loc.getBlockZ())
+        .thenCombine(plugin.getDatabaseHelper().removeShop(shop.getShopId()), (a, b) -> null)
+        .exceptionally(
+            throwable -> {
+              plugin.logger().warn("Failed to remove shop from database", throwable);
+              return null;
+            });
+  }
+
+  @Override
+  @NotNull
+  public List<Shop> getAllShops() {
+
+    return List.copyOf(this.allShops.values());
+  }
+
+  /**
+   * Get all loaded shops.
+   *
+   * @return All loaded shops.
+   */
+  @Override
+  @NotNull
+  public Set<Shop> getLoadedShops() {
+
+    return this.loadedShops;
+  }
+
+  /**
+   * Get a players all shops.
+   *
+   * <p>Make sure you have caching this, because this need a while to get player's all shops
+   *
+   * @param playerUUID The player's uuid.
+   * @return The list have this player's all shops.
+   */
+  @Override
+  @NotNull
+  public List<Shop> getAllShops(@NotNull final QUser playerUUID) {
+
+    final List<Shop> playerShops = new ArrayList<>(10);
+    for (final Shop shop : this.allShops.values()) {
+      if (shop.getOwner().equals(playerUUID)) {
+        playerShops.add(shop);
+      }
+    }
+    return playerShops;
+  }
+
+  @Override
+  @NotNull
+  public List<Shop> getAllShops(@NotNull final UUID playerUUID) {
+
+    final List<Shop> playerShops = new ArrayList<>(10);
+    for (final Shop shop : this.allShops.values()) {
+      final UUID shopUuid = shop.getOwner().getUniqueIdIfRealPlayer().orElse(null);
+      if (playerUUID.equals(shopUuid)) {
+        playerShops.add(shop);
+      }
+    }
+    return playerShops;
+  }
+
+  /**
+   * Gets a shop by shop Id
+   *
+   * @param shopId shop Id
+   * @return The shop object
+   */
+  @Override
+  @Nullable
+  public Shop getShop(final long shopId) {
+
+    for (final Shop shop : this.allShops.values()) {
+      if (shop.getShopId() == shopId) {
+        return shop;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Gets a shop in a specific location
+   *
+   * @param loc The location to get the shop from
+   * @param skipShopableChecking whether to check is shopable, this will cause chunk loading
+   * @return The shop at that location
+   */
+  @Override
+  @Nullable
+  public Shop getShop(@NotNull Location loc, final boolean skipShopableChecking) {
+
+    if (!skipShopableChecking && !Util.isShoppables(loc.getBlock().getType())) {
+      return null;
+    }
+    final ShopChunk shopChunk = SimpleShopChunk.fromLocation(loc);
+    final Map<Location, Shop> inChunk = getShops(shopChunk);
+    if (inChunk == null) {
+      return null;
+    }
+    loc = loc.clone();
+    // Fix double chest XYZ issue
+    loc.setX(loc.getBlockX());
+    loc.setY(loc.getBlockY());
+    loc.setZ(loc.getBlockZ());
+    // We can do this because WorldListener updates the world reference so
+    // the world in loc is the same as world in inChunk.get(loc)
+    return inChunk.get(loc);
+  }
+
+  @Override
+  @Nullable
+  public Shop getShopFromRuntimeRandomUniqueId(@NotNull final UUID runtimeRandomUniqueId) {
+
+    return getShopFromRuntimeRandomUniqueId(runtimeRandomUniqueId, false);
+  }
+
+  @Override
+  @Nullable
+  public Shop getShopFromRuntimeRandomUniqueId(
+      @NotNull final UUID runtimeRandomUniqueId, final boolean includeInvalid) {
+
+    final Shop shop = allShops.get(runtimeRandomUniqueId);
+    if (shop == null) {
+      return null;
+    }
+    if (includeInvalid
+        || (plugin.onFolia()
+            && !QuickShop.folia().getScheduler().isOwnedByCurrentRegion(shop.bukkitLocation()))
+        || shop.isValid()) {
+      return shop;
+    }
+    return null;
+  }
+
+  @Nullable
+  public Shop findShopIncludeAttached(@NotNull final Location loc, final boolean fromAttach) {
+
+    Shop shop = getShop(loc);
+
+    // failed, get attached shop
+    if (shop == null && !fromAttach) {
+
+      final Block currentBlock = loc.getBlock();
+      // sign
+      if (Util.isWallSign(currentBlock.getType())) {
+        final Block attached = Util.getAttached(currentBlock);
+        if (attached != null) {
+          shop = this.findShopIncludeAttached(attached.getLocation(), true);
+        }
+      } else {
+        if (!Util.isShoppables(currentBlock.getType())) {
+          return null;
+        }
+        // optimize for performance
+        final BlockState state = currentBlock.getState(false);
+        if (!(state instanceof InventoryHolder)) {
+          return null;
+        }
+        @Nullable final Block half = Util.getSecondHalf(currentBlock);
+        if (half != null) {
+          shop = getShop(half.getLocation());
+        }
+      }
+    }
+    return shop;
+  }
+
+  /**
+   * Gets a shop in a specific location Include the attached shop, e.g DoubleChest shop.
+   *
+   * @param loc The location to get the shop from
+   * @return The shop at that location
+   */
+  @Override
+  @Nullable
+  public Shop getShopIncludeAttached(@Nullable final Location loc) {
+
+    if (loc == null) {
+      Log.debug("Location is null.");
+      return null;
+    }
+    return findShopIncludeAttached(loc, false);
+  }
+
+  @Override
+  public CompletableFuture<?> registerShop(@NotNull final Shop shop, final boolean persist) {
+    // save to database
+    addShopToLookupTable(shop);
+    if (!persist) return CompletableFuture.completedFuture(null);
+    return plugin
+        .getDatabaseHelper()
+        .createData(shop)
+        .thenCompose(plugin.getDatabaseHelper()::createShop)
+        .thenCompose(
+            id -> {
+              Log.debug("DEBUG: Setting shop id");
+              shop.setShopId(id);
+              Log.debug("DEBUG: Creating shop map");
+              return plugin.getDatabaseHelper().createShopMap(id, shop.bukkitLocation());
+            })
+        .thenAccept(
+            v -> {
+              Log.debug("DEBUG: Creating shop successfully");
+              shop.setDirty();
+
+              new ShopCreateEvent(Phase.POST, shop, shop.getOwner(), shop.bukkitLocation())
+                  .callEvent();
+            })
+        .exceptionally(
+            err -> {
+              processCreationFail(shop, shop.getOwner(), err);
+              return null;
+            });
+  }
+
+  /**
+   * Returns a map of World - Chunk - Shop
+   *
+   * @return a map of World - Chunk - Shop
+   */
+  @Override
+  @NotNull
+  public Map<String, Map<ShopChunk, Map<Location, Shop>>> getShops() {
+
+    return this.shops;
+  }
+
+  /**
+   * Returns a map of Shops
+   *
+   * @param c The chunk to search. Referencing doesn't matter, only coordinates and world are used.
+   * @return Shops
+   */
+  @Override
+  @NotNull
+  public Map<Location, Shop> getShops(@NotNull final Chunk c) {
+
+    return getShops(c.getWorld().getName(), c.getX(), c.getZ());
+  }
+
+  @Override
+  @NotNull
+  public Map<Location, Shop> getShops(
+      @NotNull final String world, final int chunkX, final int chunkZ) {
+
+    final Map<ShopChunk, Map<Location, Shop>> inWorld = this.getShops(world);
+    if (inWorld.isEmpty()) {
+
+      return Collections.emptyMap();
+    }
+
+    final Map<Location, Shop> shops = inWorld.get(new SimpleShopChunk(world, chunkX, chunkZ));
+    return shops != null ? shops : Collections.emptyMap();
+  }
+
+  @Override
+  @NotNull
+  public Map<Location, Shop> getShops(@NotNull final ShopChunk shopChunk) {
+
+    return getShops(shopChunk.getWorld(), shopChunk.getX(), shopChunk.getZ());
+  }
+
+  /**
+   * Returns a map of Chunk - Shop
+   *
+   * @param world The name of the world (case sensitive) to get the list of shops from
+   * @return a map of Chunk - Shop
+   */
+  @Override
+  @NotNull
+  public Map<ShopChunk, Map<Location, Shop>> getShops(@NotNull final String world) {
+
+    final Map<ShopChunk, Map<Location, Shop>> shopsInWorld = this.shops.get(world);
+    if (shopsInWorld == null) {
+      return Collections.emptyMap();
+    }
+
+    return shopsInWorld;
+  }
+
+  /**
+   * Get the all shops in the world.
+   *
+   * @param world The world you want get the shops.
+   * @return The list have this world all shops
+   */
+  @Override
+  @NotNull
+  public List<Shop> getShopsInWorld(@NotNull final World world) {
+
+    return this.getShopsInWorld(world.getName());
+  }
+
+  @Override
+  @NotNull
+  public List<Shop> getShopsInWorld(@NotNull final String worldName) {
+
+    final List<Shop> worldShops = new ArrayList<>();
+
+    final Map<ShopChunk, Map<Location, Shop>> shopsInWorld = getShops(worldName);
+    for (final Map<Location, Shop> chunkEntry : shopsInWorld.values()) {
+
+      worldShops.addAll(chunkEntry.values());
+    }
+
+    return worldShops;
+  }
+
+  @Override
+  @NotNull
+  public CompletableFuture<@NotNull ShopInventoryCountCache> queryShopInventoryCacheInDatabase(
+      @NotNull final Shop shop) {
+
+    Util.ensureThread(true);
+    return plugin.getDatabaseHelper().queryInventoryCache(shop.getShopId());
+  }
+
+  /**
+   * Retrieves the TradeService associated with the EconomyManager.
+   *
+   * @return A non-null instance of TradeService, which provides functionality for executing and
+   *     previewing trade operations such as buying from and selling to shops.
+   */
+  @Override
+  @NotNull
+  public TradeService tradeService() {
+
+    return tradeService;
+  }
+
+  public ShopCache getShopCache() {
+
+    return this.shopCache;
+  }
+}
