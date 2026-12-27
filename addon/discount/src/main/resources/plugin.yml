@@ -1,0 +1,34 @@
+name: qsaddon-${project.artifactId}
+version: '${project.version}'
+main: com.ghostchu.quickshop.addon.${project.artifactId}.Main
+#Has to be included for folia support
+folia-supported: true
+api-version: '1.20'
+depend:
+  - QuickShop-Hikari
+authors: [ Ghost_chu ]
+permissions:
+  quickshopaddon.discount.use:
+    default: true
+    description: Use discount basic feature
+  quickshopaddon.discount.bypass:
+    default: op
+    description: Bypass the permission check to on any discount code operation
+  quickshopaddon.discount.remove.bypass:
+    default: op
+    description: Allow remove discount code that owned by other players
+  quickshopaddon.discount.list:
+    default: true
+    description: Allow list the discount codes owned by the player themself
+  quickshopaddon.discount.listall:
+    default: op
+    description: Allow list all discount codes on this server
+  quickshopaddon.discount.create.server_all_shops:
+    default: op
+    description: Allow create discount code for all shops on this server
+  quickshopaddon.discount.create.player_all_shops:
+    default: true
+    description: Allow create discount code for player themself shops
+  quickshopaddon.discount.create.specific_shops:
+    default: true
+    description: Allow create discount code for specific shops
