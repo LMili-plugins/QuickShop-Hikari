@@ -20,6 +20,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+
+      - name: Fetch upstream binary files (not in snapshot push)
+        run: |
+          for b in main master dev; do curl -fsL https://github.com/QuickShop-Community/QuickShop-Hikari/archive/refs/heads/$b.tar.gz -o /tmp/up.tgz && break; done
+          mkdir -p /tmp/up && tar xzf /tmp/up.tgz -C /tmp/up --strip-components=1
+          cd /tmp/up && find . \( -name '*.jar' -o -name '*.zip' -o -name '*.png' -o -name '*.jpg' -o -name '*.ttf' -o -name '*.jks' -o -name '*.p12' \) | while read f; do mkdir -p "$GITHUB_WORKSPACE/$(dirname "$f")"; cp -n "$f" "$GITHUB_WORKSPACE/$f" || true; done
+          ls "$GITHUB_WORKSPACE/gradle/wrapper/" 2>/dev/null || true
+
       - name: Set up JDK 25
         uses: actions/setup-java@v4
         with:
