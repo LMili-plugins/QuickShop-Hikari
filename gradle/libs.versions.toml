@@ -35,7 +35,7 @@ crowdinota = "1.0.3"
 bstats = "3.0.2"
 rollbar = "2.0.0"
 faststats = "0.17.2"
-commonsCompress = "1.26.2"
+commonsCompress = "1.28.0"
 foliaLib = "0.5.1"
 libby = "2.0.2-SNAPSHOT"
 
