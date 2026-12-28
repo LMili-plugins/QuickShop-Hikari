@@ -13,7 +13,7 @@ gson = "2.13.1"
 simpleReloadLib = "1.1.2"
 easySql = "0.4.7"
 semver4j = "3.1.0"
-adventure = "5.1.1"
+adventure = "5.2.0"
 
 item-nbt-api = "2.16.0"
 protocolLib = "5.4.0"
