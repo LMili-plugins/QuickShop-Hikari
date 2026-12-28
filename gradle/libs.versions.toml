@@ -32,7 +32,7 @@ dom4j = "2.1.4"
 essentialsX = "2.21.2"
 crowdinota = "1.0.3"
 
-bstats = "3.0.2"
+bstats = "3.2.1"
 rollbar = "2.0.0"
 faststats = "0.17.2"
 commonsCompress = "1.26.2"
